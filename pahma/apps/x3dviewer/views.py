@@ -15,17 +15,23 @@ logger = logging.getLogger(__name__)
 logger.info('%s :: %s :: %s' % ('x3dviewer startup', '-', '-'))
 
 from common import cspace
+from common.appconfig import loadConfiguration
 from cspace_django_site.main import cspace_django_site
 
 config = cspace_django_site.getConfig()
 TITLE = 'Review recent x3d images'
+
+# this webapp is for signed-in staff only, so its files come from the staff address.
+# (releases of cspace-webapps-common before STAFF_IMAGESERVER was added don't set it)
+prmz = loadConfiguration('common')
+X3D_SERVER = getattr(prmz, 'STAFF_IMAGESERVER', prmz.IMAGESERVER)
 
 size_limit = 60
 page = 0
 
 
 def make_x3d_url(blobcsid):
-    return f'https://webapps.cspace.berkeley.edu/pahma/imageserver/blobs/{blobcsid}/content'
+    return f'{X3D_SERVER}/blobs/{blobcsid}/content'
     # return "https://cspace-prod-02.ist.berkeley.edu/pahma_nuxeo/data/%s/%s/%s" % (md5[0:2], md5[2:4], md5)
 
 
