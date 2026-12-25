@@ -1,6 +1,8 @@
 """
 UCBG webapps
 """
+from importlib.util import find_spec
+
 from django.urls import include, path
 from django.contrib import admin
 from django.contrib.auth import views
@@ -50,3 +52,8 @@ urlpatterns = [
     path('media/', include('permalinks.urls'), name='permalinks'),
     path('object/', include('permalinks.urls'), name='permalinks'),
 ]
+
+# images for signed-in staff. Releases of cspace-webapps-common before this was added don't have it, and one of them
+# may be deployed with this file (e.g. to roll back), so leave the address out if it isn't there.
+if find_spec('imageserver.staff_urls'):
+    urlpatterns.append(path('staffimages/', include('imageserver.staff_urls'), name='staffimages'))
