@@ -58,7 +58,8 @@ def x3dviewer(request):
         name = request.GET['name']
         x3d_url = make_x3d_url(csid)
         logger.info('%s :: x3d %s' % ('x3dviewer', csid))
-        return render(request, 'x3dviewer.html', {'apptitle': TITLE, 'csid': csid, 'name': name, 'x3d_url': x3d_url})
+        return render(request, 'x3dviewer.html',
+                      {'apptitle': TITLE, 'csid': csid, 'name': name, 'x3d_url': x3d_url, 'x3d_server': X3D_SERVER})
 
     else:
         labels = 'X3D rendering,Blob Record,MD5 key,Size,Updated At,Raw X3D file'.split(',')
