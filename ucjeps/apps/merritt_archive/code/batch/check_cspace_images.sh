@@ -26,8 +26,17 @@ do
   echo ${FILENAME} ${CSID}
   CSID=${CSID//[$'\r\n']}
   IMAGE="/tmp/${FILENAME}"
-  echo curl -s -S ${IMAGE_SERVER}/ucjeps/imageserver/blobs/${CSID}/derivatives/OriginalJpeg/content ${IMAGE}
-  curl -s -S ${IMAGE_SERVER}/ucjeps/imageserver/blobs/${CSID}/derivatives/OriginalJpeg/content > ${IMAGE}
+  URL=${IMAGE_SERVER}/ucjeps/imageserver/blobs/${CSID}/derivatives/OriginalJpeg/content
+  echo curl -s -S -L ${URL} ${IMAGE}
+  # -L: the address may redirect to another server
+  ANSWER=`curl -s -S -L -o "${IMAGE}" -w '%{http_code} %{content_type}' "${URL}"`
+  # an image that can't be shown may be answered with a placeholder (200, image/svg+xml), so check the type too
+  if [[ ! "${ANSWER}" =~ ^200\ image/jpeg ]]; then
+    echo "not checked: ${FILENAME} ${CSID}: expected a JPEG, got: ${ANSWER}"
+    echo "$FILENAME NotChecked not_jpeg 99999 : ${ANSWER}" >> ${TARGET}/cspace_orientation.csv
+    rm -f "${IMAGE}"
+    continue
+  fi
   FILENAME=`basename ${IMAGE}`
   F2="${IMAGE%.*}"
   ORIENTATION=`./check_orientation_multi.sh "${IMAGE}"`
