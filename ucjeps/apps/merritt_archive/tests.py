@@ -6,6 +6,9 @@ Or here, with django and lxml installed (the parts of the project that views.py 
 
 import csv
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -177,6 +180,63 @@ class Callback(unittest.TestCase):
     def test_get_saves_nothing(self):
         self.assertEqual(views.callback(RequestFactory().get('/callback/x'), 'x').status_code, 200)
         self.assertNothingSaved()
+
+
+# stands in for curl: answers check_db.sh's search from the records in solr.json
+FAKE_CURL = '''#!{python}
+import json, sys, urllib.parse
+url = urllib.parse.urlsplit(sys.argv[-1])
+query = urllib.parse.parse_qs(url.query)['q'][0]
+wanted = [term.split(':', 1) for term in query.split(' AND ')]
+docs = [d for d in json.load(open('solr.json')) if all(d.get(field) == value for field, value in wanted)]
+print(json.dumps({{'response': {{'docs': docs[:1]}}}}))
+'''
+
+
+@unittest.skipUnless(shutil.which('jq') and shutil.which('bash'), 'check_db.sh needs bash and jq')
+class CheckDb(unittest.TestCase):
+    """code/batch/check_db.sh, which decides whether an image is already archived"""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        shutil.copy(path.join(path.dirname(path.abspath(__file__)), 'code', 'batch', 'check_db.sh'), self.folder)
+        with open(path.join(self.folder, 'step1_set_env.sh'), 'w') as f:
+            f.write('export SOLR_SERVER="http://solr.invalid"\n')
+        with open(path.join(self.folder, 'curl'), 'w') as f:
+            f.write(FAKE_CURL.format(python=sys.executable))
+        os.chmod(path.join(self.folder, 'curl'), 0o755)
+        with open(path.join(self.folder, 'solr.json'), 'w') as f:
+            json.dump([
+                {'status_s': 'archived', 'accession_number_s': 'UC1', 'image_filename_s': 'UC1.TIF',
+                 'transaction_detail_s': 'ark:/99999/one'},
+                {'status_s': 'archived', 'accession_number_s': 'UC2', 'image_filename_s': 'UC2_2.TIF',
+                 'transaction_detail_s': 'ark:/99999/two'},
+                {'status_s': 'blocked', 'accession_number_s': 'UC3', 'transaction_detail_s': 'duplicate'},
+                {'status_s': 'metadata', 'accession_number_s': 'UC1', 'transaction_detail_s': 'Pteris / fern'},
+            ], f)
+
+    def check(self, image, kind):
+        env = dict(os.environ, PATH=self.folder + os.pathsep + os.environ['PATH'])
+        return subprocess.run(['bash', './check_db.sh', image, kind], cwd=self.folder, env=env,
+                              stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
+
+    def test_archived_image_is_found(self):
+        self.assertEqual(self.check('UC1.TIF', 'archived'), 'ark:/99999/one')
+        self.assertEqual(self.check('UC2_2.TIF', 'archived'), 'ark:/99999/two')
+
+    def test_another_photo_of_the_specimen_is_not_archived(self):
+        self.assertEqual(self.check('UC1_2.TIF', 'archived'), '')
+        self.assertEqual(self.check('UC2.TIF', 'archived'), '')
+
+    def test_archived_by_accession_number(self):
+        self.assertEqual(self.check('UC1', 'archived'), 'ark:/99999/one')
+
+    def test_blocked_and_metadata_are_about_the_specimen(self):
+        self.assertEqual(self.check('UC3_2.TIF', 'blocked'), 'duplicate')
+        self.assertEqual(self.check('UC1_2.TIF', 'metadata'), 'Pteris / fern')
+        self.assertEqual(self.check('UC1.TIF', 'blocked'), '')
 
 
 if __name__ == '__main__':

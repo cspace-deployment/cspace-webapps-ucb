@@ -4,13 +4,15 @@
 
 source step1_set_env.sh || { echo 'could not set environment vars. is step1_set_env.sh available?'; exit 1; }
 
-# depending on the type of data requested, we either search for the image filename or the accession number
-# default is to search for the image filename
+# 'archived' is about one image: a specimen can have several (e.g. UC123.TIF and UC123_2.TIF), and each one is archived.
+# so when we have a filename, search for exactly that image. everything else is about the specimen, so search for the
+# accession number (many 'blocked' records have no image filename)
 IMAGE_FILENAME="$1"
-SEARCH_KEY="${IMAGE_FILENAME}"
-SEARCH_FIELD="image_filename_s"
 TRANSACTION_TYPE="$2"
-if [[ ! ${TRANSACTION_TYPE} =~ "archived blocked" ]]; then
+if [[ "${TRANSACTION_TYPE}" == "archived" && "${IMAGE_FILENAME}" == *.* ]]; then
+    SEARCH_KEY="${IMAGE_FILENAME}"
+    SEARCH_FIELD="image_filename_s"
+else
     ACCESSION_NUMBER="${IMAGE_FILENAME/_*/}"
     ACCESSION_NUMBER="${ACCESSION_NUMBER/.*/}"
     SEARCH_KEY="${ACCESSION_NUMBER}"
