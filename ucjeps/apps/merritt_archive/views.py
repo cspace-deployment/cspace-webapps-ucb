@@ -5,7 +5,6 @@ from django.shortcuts import render, redirect
 from django import forms
 from django.http import HttpResponse
 from django.views.decorators.csrf import csrf_exempt
-import json
 from django.conf import settings
 from os import path, listdir
 from os.path import isfile, isdir
@@ -22,6 +21,7 @@ from common import appconfig
 from uploadmedia.utils import rendermedia, reformat
 from uploadmedia.getNumber import getNumber
 from common.utils import loginfo
+from merritt_archive import confirmations
 # read common config file, just for the version info
 from common.appconfig import loadConfiguration
 
@@ -47,61 +47,69 @@ JOB_DIR = archiveConfig.get('archive', 'job_dir')
 # see https://merritt.cdlib.org/d/ark%3A%2F13030%2Fm55t8dtz/0/producer%2FMerritt-ingest-service-latest.pdf
 @csrf_exempt
 def callback(request, rest):
-    if request.method == 'POST':
-        loginfo('merritt_archive', f'merrit jobid: {rest}', {}, {})
-        try:
-            body_unicode = request.body.decode('unicode-escape')
-            body = json.loads(body_unicode)
-            loginfo('merritt_archive', f'merrit body: {body_unicode}', {}, {})
-            primaryID = body['job:jobState']['job:primaryID']
-            completionDate = body['job:jobState']['job:completionDate']
-            localID = body['job:jobState']['job:localID']
-            try:
-                objectTitle = body['job:jobState']['job:objectTitle']
-            except:
-                loginfo('merritt_archive', 'job:objectTitle not found', {}, {})
-                objectTitle = ''
-            packageName = body['job:jobState']['job:packageName']
-            # if the package name is the name of the manifest, use it as the 'completed' file name
-            if '.checkm' in packageName:
-                job_name = packageName.replace('.checkm', '')
-            else:
-                # for now, we use 'today' as the job_name, until merritt updates the package name
-                # to use the manifest file name
-                job_name = 'mrt-' + time.strftime("%Y-%m-%d", time.localtime())
-
-            # we save the callback info in both solr and in a file, and we write the essence to the log
-            # belt and suspenders!
-            try:
-                # write the callback to solr
-                transaction = {'status_s': 'archived',
-                               'accession_number_s': getNumber(localID, 'ucjeps')[1],
-                               'transaction_date_dt': completionDate,
-                               'transaction_detail_s': primaryID,
-                               'image_filename_s': localID}
-                solr_connection.add_many([ transaction ])
-                solr_connection.commit()
-            except:
-                loginfo('merritt_archive', 'solr error: %s' % traceback.format_exc(), {}, {})
-                loginfo('merritt_archive', f'solr error: callback could not be posted to solr {transaction}', {}, {})
-                loginfo('merritt_archive', f'solr error: request.body {request.body}', {}, {})
-            try:
-                # write the callback to the 'completed' file
-                # TODO: not sure why we have to specify the encoding here, but we do
-                job_file = open(path.join(JOB_DIR, f'{job_name}.completed.csv'), 'a+', encoding='utf-8')
-                job_writer = csv.writer(job_file, delimiter="\t")
-                job_writer.writerow([localID, completionDate, primaryID, objectTitle])
-                job_file.close()
-            except:
-                loginfo('merritt_archive', 'file write error: traceback %s' % traceback.format_exc(), {}, {})
-                loginfo('merritt_archive', f'callback could not be written to file {job_name}.completed.csv data = {job_name} / {primaryID} / {localID} / {objectTitle} / {completionDate}', {}, {})
-
-            loginfo('merritt_archive', f'object archived: {job_name} / {primaryID} / {localID} / {objectTitle} / {completionDate}', {}, {})
-        except:
-            loginfo('merritt_archive', f'callback could not be processed {request.body}', {}, {})
-    else:
+    if request.method != 'POST':
         loginfo('merritt_archive', f'callback received, but was not a POST {request}', {}, {})
+        return HttpResponse()
 
+    loginfo('merritt_archive', f'merrit jobid: {rest}', {}, {})
+    # an error status shows up in Merritt's logs, so that they can tell us when this stops working
+    try:
+        job = confirmations.parse(request.body)
+    except confirmations.Unreadable as e:
+        loginfo('merritt_archive', f'callback could not be processed ({e}) {request.body}', {}, {})
+        return HttpResponse(status=400)
+    # get-archived.sh looks for these lines in the log
+    loginfo('merritt_archive', 'merrit body: ' + ' '.join(request.body.decode('utf-8', 'replace').split()), {}, {})
+
+    primaryID, completionDate, localID, objectTitle = (
+        job['primaryID'], job['completionDate'], job['localID'], job['objectTitle'])
+
+    # an image that failed can come with an ark too, but not one that works
+    if job['jobStatus'] != confirmations.ARCHIVED:
+        loginfo('merritt_archive', f"object NOT archived: {job['jobStatus']} / {job['jobID']} / {localID}", {}, {})
+        return HttpResponse()
+
+    try:
+        queued = confirmations.was_queued(localID, JOB_DIR)
+    except OSError:
+        loginfo('merritt_archive', 'could not read the queued files: %s' % traceback.format_exc(), {}, {})
+        return HttpResponse(status=500)
+    if not queued:
+        loginfo('merritt_archive', f'callback not recorded, image is not in any queued file: {localID} / {primaryID}', {}, {})
+        return HttpResponse(status=400)
+
+    job_name = confirmations.completed_job_name(job['packageName'])
+    saved = True
+
+    # we save the callback info in both solr and in a file, and we write the essence to the log
+    # belt and suspenders!
+    try:
+        # write the callback to solr
+        transaction = {'status_s': 'archived',
+                       'accession_number_s': getNumber(localID, 'ucjeps')[1],
+                       'transaction_date_dt': completionDate,
+                       'transaction_detail_s': primaryID,
+                       'image_filename_s': localID}
+        solr_connection.add_many([ transaction ])
+        solr_connection.commit()
+    except Exception:
+        saved = False
+        loginfo('merritt_archive', 'solr error: %s' % traceback.format_exc(), {}, {})
+        loginfo('merritt_archive', f'solr error: callback could not be posted to solr {transaction}', {}, {})
+    try:
+        # write the callback to the 'completed' file
+        # TODO: not sure why we have to specify the encoding here, but we do
+        with open(path.join(JOB_DIR, f'{job_name}.completed.csv'), 'a+', encoding='utf-8') as job_file:
+            job_writer = csv.writer(job_file, delimiter="\t")
+            job_writer.writerow([localID, completionDate, primaryID, objectTitle])
+    except Exception:
+        saved = False
+        loginfo('merritt_archive', 'file write error: traceback %s' % traceback.format_exc(), {}, {})
+        loginfo('merritt_archive', f'callback could not be written to file {job_name}.completed.csv data = {job_name} / {primaryID} / {localID} / {objectTitle} / {completionDate}', {}, {})
+
+    if not saved:
+        return HttpResponse(status=500)
+    loginfo('merritt_archive', f'object archived: {job_name} / {primaryID} / {localID} / {objectTitle} / {completionDate}', {}, {})
     return HttpResponse()
 
 
